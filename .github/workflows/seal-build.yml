@@ -1,0 +1,60 @@
+name: seal-build
+
+# Builds the bcprov-jdk18on jar and runs the test suite, split into parallel legs.
+on:
+  workflow_dispatch: {}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25.0.4+7.0.LTS'
+          cache: gradle
+      - name: Build bcprov jar
+        run: ./gradlew --no-daemon --console=plain -s --init-script ci/seal-init.gradle :prov:jar
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bcprov-jdk18on
+          path: prov/build/libs/bcprov-jdk18on-*.jar
+          if-no-files-found: error
+
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        gradle-args:
+          - "-PexcludeTests=org.bouncycastle.pqc.* :core:test"
+          - ":core:test --tests org.bouncycastle.pqc.crypto.test.AllTests --tests org.bouncycastle.pqc.crypto.faest.AllTests --tests org.bouncycastle.pqc.crypto.hqc.AllTests --tests org.bouncycastle.pqc.crypto.lms.AllTests --tests org.bouncycastle.pqc.crypto.mayo.AllTests --tests org.bouncycastle.pqc.math.ntru.AllTests --tests org.bouncycastle.pqc.math.ntru.test.AllTests --tests org.bouncycastle.pqc.crypto.test.AllTestsHawk --tests org.bouncycastle.pqc.crypto.test.AllTestsFaest --tests org.bouncycastle.pqc.crypto.test.AllTestsCMCE"
+          - ":core:test --tests org.bouncycastle.pqc.crypto.test.AllTestsSLHDSA --tests org.bouncycastle.pqc.crypto.test.AllTestsSLHDSASigGen --tests org.bouncycastle.pqc.crypto.test.AllTestsXMSS --tests org.bouncycastle.pqc.crypto.test.AllTestsXMSSMT"
+          - ":core:test --tests org.bouncycastle.pqc.crypto.test.AllTestsSQIsign --tests org.bouncycastle.pqc.crypto.test.AllTestsSQIsignLvl5 --tests org.bouncycastle.pqc.crypto.test.AllTestsMQOM --tests org.bouncycastle.pqc.crypto.test.AllTestsMQOMCat3 --tests org.bouncycastle.pqc.crypto.test.AllTestsMQOMCat5"
+          - ":core:test --tests org.bouncycastle.pqc.crypto.test.AllTestsQRUOV --tests org.bouncycastle.pqc.crypto.test.AllTestsQRUOVAes --tests org.bouncycastle.pqc.crypto.test.AllTestsQRUOVAesCat5 --tests org.bouncycastle.pqc.crypto.test.AllTestsQRUOVCat5 --tests org.bouncycastle.pqc.crypto.test.AllTestsSnova --tests org.bouncycastle.pqc.crypto.test.AllTestsSnovaSSK --tests org.bouncycastle.pqc.crypto.test.AllTestsSnovaShake --tests org.bouncycastle.pqc.crypto.test.AllTestsSnovaShakeSSK"
+          - ":prov:jar :prov:test"
+          - ":util:test :pkix:test :misc:test"
+          - ":pg:test :pgsc:test :tls:test :tls-klog:test :mls:test :mail:test :jmail:test"
+    env:
+      BC_TEST_DATA_HOME: ${{ github.workspace }}/../bc-test-data
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25.0.4+7.0.LTS'
+          cache: gradle
+      - name: Fetch bc-test-data r1rv86
+        run: mkdir -p "$BC_TEST_DATA_HOME" && curl -fsSL https://codeload.github.com/bcgit/bc-test-data/tar.gz/refs/tags/r1rv86 | tar -xz -C "$BC_TEST_DATA_HOME" --strip-components=1
+      - name: Test
+        env:
+          SEAL_GRADLE_ARGS: ${{ matrix.gradle-args }}
+        run: |
+          set -f -o pipefail
+          ./gradlew --no-daemon --console=plain -s --init-script ci/seal-init.gradle $SEAL_GRADLE_ARGS 2>&1 | tee "$RUNNER_TEMP/seal-gradle.log"
+      - name: Test report
+        if: always()
+        run: sh ci/seal-test-report.sh
